@@ -5,7 +5,8 @@ export type PersistenceOperation =
   | 'record_battle'
   | 'record_penalty'
   | 'undo_last_battle'
-  | 'reopen_match';
+  | 'reopen_match'
+  | 'resolve_administrative_match';
 
 export type PersistenceErrorCode =
   | 'AUTH_REQUIRED'

@@ -125,4 +125,34 @@ describe('generateDoubleElimination', () => {
       }
     }
   });
+
+  it.each([4, 8, 12, 16])('never gives a match more than two incoming feeds for %i players', (size) => {
+    const result = generateDoubleElimination(
+      'tournament-1',
+      'stage-1',
+      Array.from({ length: size }, (_, index) => participant(`p${index + 1}`, index + 1))
+    );
+
+    for (const match of result.matches) {
+      const incoming = result.matches.filter((source) =>
+        source.nextMatchWinnerId === match.id || source.nextMatchLoserId === match.id
+      );
+      expect(incoming.length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('injects second-round winners-bracket losses into LB2 for eight players', () => {
+    const result = generateDoubleElimination(
+      'tournament-1', 'stage-1', Array.from({ length: 8 }, (_, index) => participant(`p${index + 1}`, index + 1))
+    );
+    const winnersRounds = result.rounds.filter((round) => round.bracket === 'winners');
+    const losersRounds = result.rounds.filter((round) => round.bracket === 'losers');
+    const wb2 = winnersRounds.find((round) => round.number === 2)!;
+    const lb2 = losersRounds.find((round) => round.number === 2)!;
+
+    expect(result.matches
+      .filter((match) => match.roundId === wb2.id)
+      .every((match) => result.matches.find((target) => target.id === match.nextMatchLoserId)?.roundId === lb2.id)
+    ).toBe(true);
+  });
 });

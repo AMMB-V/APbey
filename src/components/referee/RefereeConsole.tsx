@@ -721,12 +721,17 @@ export const RefereeConsole: React.FC<RefereeConsoleProps> = ({
             <button
               type="button"
               disabled={!selectedScorer}
-              onClick={() => {
+              onClick={async () => {
                 const winnerId = selectedScorer === 'p1' ? match.participant1Id : match.participant2Id;
                 if (!winnerId) return;
-                resolveMatch(match.id, administrativeOutcome, winnerId, administrativeNote);
-                setSelectedScorer(null);
-                setAdministrativeNote('');
+                try {
+                  await resolveMatch(match.id, administrativeOutcome, winnerId, administrativeNote);
+                  setSelectedScorer(null);
+                  setAdministrativeNote('');
+                } catch (error) {
+                  setSnackbarMessage(error instanceof Error ? error.message : 'No se pudo cerrar el resultado.');
+                  setSnackbarOpen(true);
+                }
               }}
               className="acero-btn acero-btn--secondary text-xs px-3 py-2 disabled:opacity-40"
             >

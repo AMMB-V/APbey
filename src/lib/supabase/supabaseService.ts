@@ -793,79 +793,8 @@ export function subscribeToTournamentRealtime(
       {
         event: '*',
         schema: 'public',
-        table: 'battles',
-      },
-      (payload) => {
-        const b = payload.new as Record<string, unknown>;
-        if (payload.eventType !== 'INSERT') return callbacks.onRemoteDataChange?.();
-        if (callbacks.onBattleInsert) {
-          callbacks.onBattleInsert({
-            id: String(b.id),
-            matchId: String(b.match_id),
-            battleNumber: Number(b.battle_number),
-            setNumber: Number(b.set_number) || 1,
-            scorerId: (b.scorer_id as string) || null,
-            finish: (b.finish as any) || null,
-            points: Number(b.points) || 0,
-            voided: Boolean(b.voided),
-            recordedBy: String(b.recorded_by || ''),
-            createdAt: String(b.created_at || new Date().toISOString()),
-          });
-        }
-      }
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'penalties',
-      },
-      (payload) => {
-        const p = payload.new as Record<string, unknown>;
-        if (payload.eventType !== 'INSERT') return callbacks.onRemoteDataChange?.();
-        if (callbacks.onPenaltyInsert) {
-          callbacks.onPenaltyInsert({
-            id: String(p.id),
-            matchId: String(p.match_id),
-            battleId: (p.battle_id as string) || undefined,
-            participantId: String(p.participant_id),
-            card: p.card as Penalty['card'],
-            isFoul: Boolean(p.is_foul),
-            pointsAwarded: Number(p.points_awarded) || 0,
-            awardedTo: (p.awarded_to as string) || undefined,
-            reason: (p.reason as string) || undefined,
-            issuedBy: String(p.issued_by),
-            createdAt: String(p.created_at || new Date().toISOString()),
-          });
-        }
-      }
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
         table: 'tournaments',
         ...(tournamentId ? { filter: `id=eq.${tournamentId}` } : {}),
-      },
-      () => callbacks.onRemoteDataChange?.()
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'groups',
-      },
-      () => callbacks.onRemoteDataChange?.()
-    )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'rounds',
       },
       () => callbacks.onRemoteDataChange?.()
     )
@@ -889,16 +818,6 @@ export function subscribeToTournamentRealtime(
       },
       () => callbacks.onRemoteDataChange?.()
     )
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'profiles',
-      },
-      () => callbacks.onRemoteDataChange?.()
-    )
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'group_participants' }, () => callbacks.onRemoteDataChange?.())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tournament_referees', ...(tournamentId ? { filter: `tournament_id=eq.${tournamentId}` } : {}) }, () => callbacks.onRemoteDataChange?.())
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tournament_finish_points', ...(tournamentId ? { filter: `tournament_id=eq.${tournamentId}` } : {}) }, () => callbacks.onRemoteDataChange?.())
     .subscribe((status) => {
@@ -989,7 +908,49 @@ export async function persistSwissRoundResources(stageId: string, stationCount: 
     p_station_count: stationCount,
   });
   if (error) return { success: false, message: `No se pudieron distribuir las mesas: ${error.message}` };
-  return { success: true, message: `${Number(data) || 0} combates distribuidos entre ${stationCount} mesas.` };
+  return {
+    success: true,
+    assignedCount: Number(data) || 0,
+    message: `${Number(data) || 0} combates distribuidos entre ${stationCount} mesas.`,
+  };
+}
+
+export async function persistAdministrativeMatchOutcome(
+  matchId: string,
+  expectedVersion: number,
+  outcome: Exclude<MatchOutcome, 'normal'>,
+  winnerId: string,
+  note?: string,
+): Promise<PersistenceResult> {
+  const mutation = createMutationContext('resolve_administrative_match', matchId);
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return failureFromPersistenceError(normalizePersistenceError(
+      new Error('Supabase no está configurado.'),
+      mutation.requestId,
+    ));
+  }
+  const { error } = await supabase.rpc('resolve_match_administratively', {
+    p_match_id: matchId,
+    p_expected_version: expectedVersion,
+    p_outcome: outcome,
+    p_winner_id: winnerId,
+    p_note: note?.trim() || null,
+  });
+  if (error) {
+    const messages: Record<string, string> = {
+      version_conflict: 'El combate cambió en otra sesión. Vuelve a abrirlo antes de cerrarlo.',
+      match_closed: 'El combate ya fue cerrado por otro usuario.',
+      match_not_ready: 'El combate todavía no tiene ambos participantes.',
+      forbidden: 'No tienes permiso para cerrar este combate.',
+      downstream_match_full: 'El siguiente combate cambió en otra sesión. Actualiza el torneo y vuelve a revisar el resultado.',
+    };
+    return failureFromPersistenceError(normalizePersistenceError(
+      new Error(messages[error.message] || `No se pudo cerrar el combate: ${error.message}`),
+      mutation.requestId,
+    ));
+  }
+  return successFromPersistence('Resultado administrativo guardado transaccionalmente.', mutation.requestId);
 }
 
 export async function persistMatchResources(matches: Array<Pick<Match, 'id' | 'station' | 'calledToStation'>>) {

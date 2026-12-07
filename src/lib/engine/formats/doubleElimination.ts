@@ -102,16 +102,23 @@ export function generateDoubleElimination(
     }
   }
 
-  // Every winners-bracket loss enters the appropriate odd losers round.
-  // The winners-bracket final feeds the last losers round directly. The
-  // runtime uses the source position to place each loser deterministically.
+  // Every winners-bracket loss enters the appropriate losers round.
+  // A losers bracket alternates between an "injection" round (where a WB
+  // loser meets a survivor) and a consolidation round.  In particular, the
+  // losers of WB round 2 must enter LB round 2, not LB round 3.  Sending them
+  // to LB3 would create three or four feeders for a two-player match and the
+  // extra player would be silently discarded during progression.
   for (let wbRound = 1; wbRound <= wbRoundsCount; wbRound++) {
     const currentMatches = winnersRoundMatches.get(wbRound) || [];
-    const targetRound = wbRound === wbRoundsCount ? lbRoundsCount : (wbRound * 2) - 1;
+    const targetRound = wbRound === wbRoundsCount
+      ? lbRoundsCount
+      : wbRound === 1
+        ? 1
+        : (wbRound * 2) - 2;
     const targetMatches = losersRoundMatches.get(targetRound) || [];
     for (let index = 0; index < currentMatches.length; index++) {
       currentMatches[index].nextMatchLoserId = targetMatches[
-        wbRound === wbRoundsCount ? 0 : Math.floor(index / 2)
+        wbRound === 1 ? Math.floor(index / 2) : index
       ]?.id || null;
     }
   }

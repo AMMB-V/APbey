@@ -37,6 +37,7 @@ import {
   reopenMatchInSupabase,
   persistSwissRound,
   persistSwissRoundResources,
+  persistAdministrativeMatchOutcome,
   persistMatchResources,
 } from '../../lib/supabase/supabaseService';
 import {
@@ -171,7 +172,7 @@ interface TournamentContextType {
   recordBattle: (matchId: string, scorerId: string | null, finish: FinishType | null, note?: string) => Promise<boolean>;
   reportMatchSets: (matchId: string, expectedVersion: number, scores: SetScore[], partial?: boolean) => Promise<void>;
   recordPenalty: (matchId: string, offenderId: string, card?: 'yellow' | 'red', isFoul?: boolean, reason?: string) => Promise<boolean>;
-  resolveMatch: (matchId: string, outcome: Exclude<MatchOutcome, 'normal'>, winnerId: string, note?: string) => void;
+  resolveMatch: (matchId: string, outcome: Exclude<MatchOutcome, 'normal'>, winnerId: string, note?: string) => Promise<void>;
   undoBattle: (matchId: string) => void;
   reopenMatch: (matchId: string, reason: string) => void;
   assignReferee: (matchId: string, refereeId: string | null) => void;
@@ -626,7 +627,7 @@ export const TournamentProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   useEffect(() => {
     if (!supabaseSyncInfo.isConfigured) return;
 
-    const unsubscribe = subscribeToTournamentRealtime(undefined, {
+    const unsubscribe = subscribeToTournamentRealtime(activeTournamentId || undefined, {
       onMatchUpdate: (incomingMatch) => {
         if (!incomingMatch.id) return;
         setMatches((current) => current.map((match) => {
@@ -1938,7 +1939,12 @@ export const TournamentProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         message: result.message,
       }));
       if (!result.success) throw new Error(result.message);
+      // The RPC is the authoritative scheduler. Rehydrate instead of trying
+      // to reproduce its referee rotation from a potentially stale client
+      // roster, which could briefly display assignments that do not exist.
       setRemoteRefreshVersion((version) => version + 1);
+      logAudit('stages', stageId, 'update', `Mesas Swiss configuradas en backend: ${stationCount}.`);
+      return;
     }
     const latestRound = rounds.filter((round) => round.stageId === stageId && round.bracket === 'swiss')
       .sort((left, right) => right.number - left.number)[0];
@@ -2554,7 +2560,7 @@ export const TournamentProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return true;
   };
 
-  const resolveMatch = (
+  const resolveMatch = async (
     matchId: string,
     outcome: Exclude<MatchOutcome, 'normal'>,
     winnerId: string,
@@ -2580,19 +2586,31 @@ export const TournamentProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       finishedAt: new Date().toISOString(),
       version: match.version + 1,
     };
-    let nextMatches = matches.map((item) => item.id === matchId ? updatedMatch : item);
-    const loserId = winnerId === match.participant1Id ? match.participant2Id : match.participant1Id;
 
-    if (updatedMatch.nextMatchWinnerId) {
-      nextMatches = nextMatches.map((item) => item.id === updatedMatch.nextMatchWinnerId
-        ? placeAdvancingParticipant(updatedMatch, item, winnerId, 'winner')
-        : item);
+    if (supabaseSyncInfo.isConfigured) {
+      const result = await persistAdministrativeMatchOutcome(
+        matchId,
+        match.version,
+        outcome,
+        winnerId,
+        note,
+      );
+      setSupabaseSyncInfo((previous) => ({
+        ...previous,
+        isConnected: result.success,
+        lastSync: result.success ? new Date().toLocaleTimeString() : previous.lastSync,
+        message: result.message,
+      }));
+      if (!result.success) {
+        setRemoteRefreshVersion((version) => version + 1);
+        throw new Error(result.message);
+      }
+      setRemoteRefreshVersion((version) => version + 1);
+      logAudit('matches', matchId, 'update', `Match cerrado como ${outcome} por ${currentUser.displayName}.`);
+      return;
     }
-    if (updatedMatch.nextMatchLoserId && loserId) {
-      nextMatches = nextMatches.map((item) => item.id === updatedMatch.nextMatchLoserId
-        ? placeAdvancingParticipant(updatedMatch, item, loserId, 'loser')
-        : item);
-    }
+
+    const nextMatches = applyMatchProgression(updatedMatch);
 
     const completion = getTournamentCompletionState(match.tournamentId, stages, nextMatches);
     const nextStages = completion?.tournamentComplete
@@ -2617,26 +2635,6 @@ export const TournamentProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         ? { stages: nextStages, tournaments: nextTournaments }
         : {}),
     });
-
-    if (supabaseSyncInfo.isConfigured) {
-      void syncTournamentToSupabase(
-        nextTournaments.find((item) => item.id === match.tournamentId) || tournaments.find((item) => item.id === match.tournamentId)!,
-        nextStages,
-        groups,
-        rounds,
-        nextMatches,
-        participants,
-        battles,
-        penalties
-      ).then((result) => {
-        setSupabaseSyncInfo((previous) => ({
-          ...previous,
-          isConnected: result.success,
-          lastSync: result.success ? new Date().toLocaleTimeString() : previous.lastSync,
-          message: result.message,
-        }));
-      });
-    }
 
     logAudit('matches', matchId, 'update', `Match cerrado como ${outcome} por ${currentUser.displayName}.`);
   };
